@@ -30,13 +30,12 @@ MARGIN = 5
 WHEEL_AREA = 58
 WHEEL_SIZE = 40  # inside the strip's outline; upstream's is 50
 
-ICONS = "../../../bluepilot/assets/icons_mici/scene/"
-
 WHITE = rl.Color(255, 255, 255, 235)
 DIM = rl.Color(255, 255, 255, 150)
 # Palette: no meaning rides on red against green. States differ in brightness, thickness, shape or words.
 BLACK = rl.Color(0, 0, 0, 255)
 YELLOW = rl.Color(255, 214, 60, 255)
+ORANGE = rl.Color(255, 150, 20, 255)
 BLUE = rl.Color(70, 160, 255, 255)
 BACKGROUND = rl.Color(8, 10, 14, 225)
 # (color, thickness): openpilot has steering and speed, one of them, or neither
@@ -58,15 +57,17 @@ class ComplicationAboveStrip(MiciComplication):
 
 
 class ClearBlindSpotIndicators(BlindSpotIndicators):
-  """A car in the blind spot: a black icon on a solid yellow label, in place of the orange icon and the red screen edges.
-  Shown when either of BluePilot's two blind spot settings is on, so removing the red edges never removes the warning."""
-  WIDTH, HEIGHT = 74, 88
-  MARGIN_X = 12
+  """A car in the blind spot: a slim orange line down that side of the screen, pulsing and fading inward to nothing, in
+  place of the icon and the wide red edges. Shown when either of BluePilot's two blind spot settings is on, so
+  removing the red edges never removes the warning."""
+  LINE_WIDTH, GLOW_WIDTH = 5, 26
+  END_FADE = 34  # the line's ends fade out, clear of the screen's round corners
+  PULSE_SECONDS = 1.5
+  LINE_ALPHA = (0.7, 1.0)  # at the pulse's lowest and highest: the line itself always stays easy to see
+  GLOW_ALPHA = (0.1, 0.75)
 
   def __init__(self):
     super().__init__()
-    self._icon_left = gui_app.texture(ICONS + "blind_spot_left.png", 60, 72)
-    self._icon_right = gui_app.texture(ICONS + "blind_spot_left.png", 60, 72, flip_x=True)
     self.edges_setting = False  # "Show Blindspot Overlay", kept current by the road view
 
   @property
@@ -75,30 +76,30 @@ class ClearBlindSpotIndicators(BlindSpotIndicators):
 
   @property
   def detected(self) -> bool:
-    return self.left_shown or self.right_shown
+    return False  # upstream makes room for its icon; the line needs none
 
-  @property
-  def left_shown(self) -> bool:
-    return self.enabled and self._blind_spot_left_alpha_filter.x > 0.01
-
-  @property
-  def right_shown(self) -> bool:
-    return self.enabled and self._blind_spot_right_alpha_filter.x > 0.01
-
-  def top(self, rect: rl.Rectangle) -> float:
-    return rect.y + rect.height - STRIP_HEIGHT - 10 - self.HEIGHT
+  def pulse(self) -> float:
+    return float(0.5 + 0.5 * np.cos(2 * np.pi * rl.get_time() / self.PULSE_SECONDS))
 
   def render(self, rect: rl.Rectangle) -> None:
     if not self.enabled:
       return
-    y = self.top(rect)
-    for alpha_filter, icon, x in ((self._blind_spot_left_alpha_filter, self._icon_left, rect.x + self.MARGIN_X),
-                                  (self._blind_spot_right_alpha_filter, self._icon_right, rect.x + rect.width - self.MARGIN_X - self.WIDTH)):
-      if alpha_filter.x > 0.01:
-        alpha = int(255 * min(alpha_filter.x, 1.0))
-        rl.draw_rectangle_rounded(rl.Rectangle(x, y, self.WIDTH, self.HEIGHT), 0.2, 8, rl.Color(YELLOW.r, YELLOW.g, YELLOW.b, alpha))
-        pos = rl.Vector2(x + (self.WIDTH - icon.width) / 2, y + (self.HEIGHT - icon.height) / 2)
-        rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(0, 0, 0, alpha))
+    area, pulse = above_strip(rect), self.pulse()
+    line, glow = float(np.interp(pulse, [0, 1], self.LINE_ALPHA)), float(np.interp(pulse, [0, 1], self.GLOW_ALPHA))
+    for alpha_filter, left in ((self._blind_spot_left_alpha_filter, True), (self._blind_spot_right_alpha_filter, False)):
+      shown = min(alpha_filter.x, 1.0)
+      if shown > 0.01:
+        for i in range(self.GLOW_WIDTH):
+          alpha = line if i < self.LINE_WIDTH else glow * ((self.GLOW_WIDTH - i) / (self.GLOW_WIDTH - self.LINE_WIDTH)) ** 2
+          self._draw_column(area, area.x + i if left else area.x + area.width - 1 - i, shown * alpha)
+
+  def _draw_column(self, area: rl.Rectangle, x: float, alpha: float) -> None:
+    """One pixel wide, fading out at both ends."""
+    x, y, fade, middle = int(x), int(area.y), self.END_FADE, int(area.height) - 2 * self.END_FADE
+    clear, color = (rl.Color(ORANGE.r, ORANGE.g, ORANGE.b, int(255 * a)) for a in (0.0, alpha))
+    rl.draw_rectangle_gradient_v(x, y, 1, fade, clear, color)
+    rl.draw_rectangle(x, y + fade, 1, middle, color)
+    rl.draw_rectangle_gradient_v(x, y + fade + middle, 1, fade, color, clear)
 
 
 class SlimTorqueBar(TorqueBarBP):
@@ -286,9 +287,6 @@ class InfoStripHudRenderer(MiciHudRendererBP):
       clear = 14 + 0.15 * (right - left)  # the car is wider than its bar
       x = min(max(rect.x + right + clear, rect.x + 8), x)
       y = min(max(rect.y + float(lead.bar[:, 1].mean()) - 34, rect.y + 40), rect.y + rect.height - STRIP_HEIGHT - 74)
-    spots = self.blind_spot_indicators
-    if spots.right_shown and x + width + 12 > rect.x + rect.width - spots.MARGIN_X - spots.WIDTH:
-      y = min(y, spots.top(rect) - 23)  # above the blind spot label, not under it
     # a filled label either way: yellow when too close
     rl.draw_rectangle_rounded(rl.Rectangle(x - 8, y - 17, width + 16, 34), 0.35, 8, YELLOW if self._info.gap_close else BACKGROUND)
     self._text(text, x, y, 30, BLACK if self._info.gap_close else WHITE)
@@ -302,16 +300,11 @@ class Highlighted:
 class ClearLongIndicator(LongIndicator):
   """Upstream's car and following distance icons, highlighted in blue where upstream uses green."""
 
-  def __init__(self, blind_spots: ClearBlindSpotIndicators):
+  def __init__(self):
     super().__init__()
-    self._blind_spots = blind_spots
     car, bars = self._txt_lead_car[0], [white for white, _ in self._txt_distance]
     self._txt_lead_car = (car, Highlighted(car))
     self._txt_distance = [(bar, Highlighted(bar)) for bar in bars]
-
-  def set_should_draw(self, should_draw: bool):
-    # the left blind spot icon takes this place
-    super().set_should_draw(should_draw and not self._blind_spots.left_shown)
 
   @staticmethod
   def _draw_centered(texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
@@ -372,7 +365,7 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     self._confidence_ball = ClearConfidenceBall()
     self._hud_renderer = InfoStripHudRenderer(self._confidence_ball)
     self._complication = ComplicationAboveStrip()
-    self._long_indicator = ClearLongIndicator(self._hud_renderer.blind_spot_indicators)
+    self._long_indicator = ClearLongIndicator()
     self._model_renderer = SceneModelRenderer()
 
   def _update_state(self):
@@ -385,7 +378,7 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     self._model_renderer.scene_on = self._should_hide_camera_view() and theme_scene.active_scene() is None
 
   def _draw_blindspot_screen_edges(self, rect: rl.Rectangle, blind_spot_width: int = 250) -> None:
-    """No red edges: the yellow label says it."""
+    """No wide red edges: the slim orange line says it."""
     self._blindspot_param_counter += 1
     if self._blindspot_param_counter >= 60:
       self._blindspot_param_counter = 0

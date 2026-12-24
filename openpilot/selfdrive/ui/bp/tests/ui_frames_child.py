@@ -444,19 +444,16 @@ def main() -> None:
 
         def probe_right_edge():  # 3 px inside the road view's right edge (left of the navigation panel when shown)
           content = view._content_rect
-          if FAMILY == "mici":  # the yellow label's right border, left of its icon
-            probed.append(pixel(content.x + content.width - 16, content.y + content.height - 112))
-          else:
-            probed.append(pixel(content.x + content.width - 3, content.y + content.height / 2))
+          probed.append(pixel(content.x + content.width - 3, content.y + content.height / 2))
         if opts.get("red_right_edge"):  # the edge pulses on a 3 s cycle: start it at its brightest (0.75 s in)
           view._blindspot_pulse_start_time = time.monotonic() - 0.75
         draw(view, FRAMES, send_frame, probe_right_edge if opts.get("red_right_edge") else None)
         view.hide_event()
         for r, g, b in probed:
           calls[f"right edge rgb {r},{g},{b}"] += 1
-          if FAMILY == "mici":
-            if not (r > 150 and g > 120 and b < g - 50):
-              raise AssertionError(f"no yellow blind-spot label at the road view's right edge: rgb {(r, g, b)}")
+          if FAMILY == "mici":  # the slim orange line
+            if not (r > 60 and r > g + 20 and g > b + 20):
+              raise AssertionError(f"no orange blind-spot line at the road view's right edge: rgb {(r, g, b)}")
           elif not (r > 30 and r > g + 20 and r > b + 20):
             raise AssertionError(f"no red blind-spot edge at the road view's right edge: rgb {(r, g, b)}")
         missing = [m for m in required if not m.startswith("!") and not calls[m]]
