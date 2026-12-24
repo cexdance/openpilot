@@ -21,6 +21,7 @@ from openpilot.common.bluepilot import is_bluepilot
 if is_bluepilot():
   from openpilot.selfdrive.ui.bp.mici.layouts.home import BpMiciHomeLayout as MiciHomeLayout
   from openpilot.selfdrive.ui.bp.mici.onroad.augmented_road_view_bp import MiciAugmentedRoadViewBP as AugmentedRoadView
+  from openpilot.selfdrive.ui.bp.mici.onroad.info_strip import InfoStripRoadView as AugmentedRoadView  # noqa: F811
 
 ONROAD_DELAY = 2.5  # seconds
 
