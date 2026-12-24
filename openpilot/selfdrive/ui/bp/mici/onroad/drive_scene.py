@@ -24,6 +24,8 @@ HORIZON = 62  # px from the top
 GROUND_AT_TRUCK = 178  # px from the top: where the truck's tires meet the road
 CAMERA_HEIGHT = (GROUND_AT_TRUCK - HORIZON) * CAMERA_BACK / FOCAL
 
+ROAD_END = 700.0  # m: the pavement is drawn this far, past what the model sees; lines and path are not
+
 SUN_HALF_VIEW = 90.0  # the sky is drawn wide: the sun shows anywhere in the front half
 SUN_TOP_ELEVATION = 60.0
 SUN_UPDATE_TIME = 1.0  # s
@@ -132,11 +134,17 @@ class SceneModelRenderer(ModelRendererBP):
   def _line_points(line) -> tuple[np.ndarray, np.ndarray]:
     """The line's points, extended back under the truck."""
     x, y = np.array(line.x, dtype=np.float32), np.array(line.y, dtype=np.float32)
-    keep = x <= 120
+    keep = x <= 200
     return np.concatenate(([TRUCK_REAR_X - 3.0], x[keep])), np.concatenate((y[:1], y[keep]))
 
-  def _strip(self, rect: rl.Rectangle, left: np.ndarray, right: np.ndarray, color: rl.Color) -> None:
-    """Fill between two projected edges, near to far."""
+  def _strip(self, rect: rl.Rectangle, left: np.ndarray, right: np.ndarray, color: rl.Color, soft: bool = True) -> None:
+    """Fill between two projected edges, near to far, with a faint pixel outside each edge to soften it."""
+    if soft:
+      center, half = (left + right) / 2, (right - left) / 2
+      half[:, 0] = np.maximum(half[:, 0], 0.5)  # thinner than a pixel breaks up into dots
+      left, right = center - half, center + half
+      edge = np.array([0.6, 0.0], dtype=np.float32)
+      self._strip(rect, left - edge, right + edge, rl.Color(color.r, color.g, color.b, color.a // 3), soft=False)
     ox, oy = rect.x + rect.width / 2, rect.y
     points = np.empty((2 * len(left), 2), dtype=np.float32)
     points[0::2], points[1::2] = left, right
@@ -152,6 +160,8 @@ class SceneModelRenderer(ModelRendererBP):
     sides = []
     for edge, std, outer, sign in ((model.roadEdges[0], edge_stds[0], lines[0], -1), (model.roadEdges[1], edge_stds[1], lines[3], 1)):
       x, y = self._line_points(edge) if std < 0.7 else (outer[0], outer[1] + 0.4 * sign)
+      if len(x) > 2:  # on toward the horizon in the direction it last had
+        x, y = np.append(x, ROAD_END), np.append(y, y[-1] + (y[-1] - y[-2]) / max(x[-1] - x[-2], 0.1) * (ROAD_END - x[-1]))
       sides.append(project(x, y))
     n = min(len(sides[0]), len(sides[1]))
     self._strip(rect, sides[0][:n], sides[1][:n], road)

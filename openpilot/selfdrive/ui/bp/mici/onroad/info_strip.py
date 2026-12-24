@@ -17,6 +17,7 @@ from openpilot.selfdrive.ui.bp.mici.onroad.info_strip_logic import StripInfo, St
 from openpilot.selfdrive.ui.bp.mici.onroad.torque_bar_bp import TorqueBarBP
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import SET_SPEED_PERSISTENCE
+from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -25,7 +26,8 @@ AlertSize = log.SelfdriveState.AlertSize
 
 STRIP_HEIGHT = 58
 MARGIN = 5
-WHEEL_AREA = 62
+WHEEL_AREA = 58
+WHEEL_SIZE = 40  # inside the strip's outline; upstream's is 50
 
 WHITE = rl.Color(255, 255, 255, 235)
 DIM = rl.Color(255, 255, 255, 150)
@@ -123,9 +125,7 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     except Exception:
       self._failed = True
       cloudlog.exception("info strip failed to draw, using the standard HUD")
-    # upstream puts the wheel 21 px in and 14 px up: move its rect so it lands at the strip's right end
-    wheel_x = rect.x + rect.width - WHEEL_AREA - 21
-    self._draw_steering_wheel(rl.Rectangle(wheel_x, rect.y, rect.width, rect.height + 10))
+    self._draw_steering_wheel(rect)
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     """The wheel also carries openpilot's confidence: blue is high, yellow is medium, and a solid yellow disc with
@@ -139,28 +139,32 @@ class InfoStripHudRenderer(MiciHudRendererBP):
       wheel = self._theme_pack.wheel_texture(self._txt_wheel.width) or wheel
     shown = ui_state.status != UIStatus.DISENGAGED
     alpha = int(self._wheel_alpha_filter.update(255 if shown else 0))
-    x = int(rect.x + 21 + wheel.width / 2)
-    y = int(rect.y + rect.height - 14 - wheel.height / 2 + self._wheel_y_filter.update(0 if shown else wheel.height / 2))
+    slide = self._wheel_y_filter.update(0 if shown else wheel.height / 2)
+    if self.strip_visible():  # at the strip's right end
+      size = WHEEL_SIZE
+      x = int(rect.x + rect.width - MARGIN - 9 - size / 2)
+      y = int(rect.y + rect.height - (STRIP_HEIGHT + MARGIN) / 2 + slide)
+    else:  # beside a large alert, where upstream has it
+      size = wheel.width
+      x, y = int(rect.x + 21 + size / 2), int(rect.y + rect.height - 14 - size / 2 + slide)
 
     margin = 25
-    self._turn_intent.render(rl.Rectangle(x - wheel.width / 2 - margin, y - wheel.height / 2 - margin,
-                                          wheel.width + margin * 2, wheel.height + margin * 2))
+    self._turn_intent.render(rl.Rectangle(x - size / 2 - margin, y - size / 2 - margin, size + margin * 2, size + margin * 2))
 
     level = self._confidence_ball.level() if self.strip_visible() else None  # plain white beside a large alert
     color = {"high": BLUE, "medium": YELLOW}.get(level, WHITE)
     if level == "low":
-      rl.draw_circle(x, y, wheel.width / 2, rl.Color(YELLOW.r, YELLOW.g, YELLOW.b, alpha))
-      self._text("!", x - measure_text_cached(self._font_bold, "!", 46).x / 2, y, 46, rl.Color(0, 0, 0, alpha))
+      rl.draw_circle(x, y, size / 2 + 1, rl.Color(YELLOW.r, YELLOW.g, YELLOW.b, alpha))
+      self._text("!", x - measure_text_cached(self._font_bold, "!", 38).x / 2, y, 38, rl.Color(0, 0, 0, alpha))
     else:
       rotation = -ui_state.sm['carState'].steeringAngleDeg if self._animate_steering_wheel else 0.0
-      rl.draw_texture_pro(wheel, rl.Rectangle(0, 0, wheel.width, wheel.height), rl.Rectangle(x, y, wheel.width, wheel.height),
-                          (wheel.width / 2, wheel.height / 2), rotation, rl.Color(color.r, color.g, color.b, alpha))
+      rl.draw_texture_pro(wheel, rl.Rectangle(0, 0, wheel.width, wheel.height), rl.Rectangle(x, y, size, size),
+                          (size / 2, size / 2), rotation, rl.Color(color.r, color.g, color.b, alpha))
     if shown and level != "low":
-      self._draw_lateral_control_overlay(x, y, wheel.width)
+      self._draw_lateral_control_overlay(x, y, size)
 
     radius = self._power_flow.RADIUS
-    self._power_flow.set_wheel_rect(rl.Rectangle(int(rect.x + 21) - radius, int(rect.y + rect.height - wheel.height - 14) - radius,
-                                                 wheel.width + radius * 2, wheel.height + radius * 2))
+    self._power_flow.set_wheel_rect(rl.Rectangle(x - size / 2 - radius, y - size / 2 - radius, size + radius * 2, size + radius * 2))
     self._power_flow.render(rect)
 
   def _text(self, text: str, x: float, center_y: float, size: int, color: rl.Color, font=None) -> float:
@@ -226,19 +230,45 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     if self._info.gap is None or not self.strip_visible():
       return
     text = f"{self._info.gap:.1f} s"
-    width = measure_text_cached(self._font_bold, text, 34).x
+    width = measure_text_cached(self._font_bold, text, 30).x
     x, y = rect.x + rect.width - width - 16, rect.y + 120
     if scene_pos is not None:
       x, y = scene_pos
     elif lead.fade_filter.x > 0.2:
-      x = min(max(rect.x + float(lead.bar[:, 0].max()) + 14, rect.x + 8), x)
+      left, right = float(lead.bar[:, 0].min()), float(lead.bar[:, 0].max())
+      clear = 14 + 0.15 * (right - left)  # the car is wider than its bar
+      x = min(max(rect.x + right + clear, rect.x + 8), x)
       y = min(max(rect.y + float(lead.bar[:, 1].mean()) - 34, rect.y + 40), rect.y + rect.height - STRIP_HEIGHT - 74)
-    if self._info.gap_close:  # too close: a filled label, not a color change
-      rl.draw_rectangle_rounded(rl.Rectangle(x - 8, y - 19, width + 16, 38), 0.35, 8, YELLOW)
-      self._text(text, x, y, 34, BLACK)
-    else:
-      self._text(text, x + 2, y + 2, 34, rl.Color(0, 0, 0, 190))
-      self._text(text, x, y, 34, WHITE)
+    # a filled label either way: yellow when too close
+    rl.draw_rectangle_rounded(rl.Rectangle(x - 8, y - 17, width + 16, 34), 0.35, 8, YELLOW if self._info.gap_close else BACKGROUND)
+    self._text(text, x, y, 30, BLACK if self._info.gap_close else WHITE)
+
+
+class Highlighted:
+  def __init__(self, texture: rl.Texture):
+    self.texture = texture
+
+
+class ClearLongIndicator(LongIndicator):
+  """Upstream's car and following distance icons, highlighted in blue where upstream uses green."""
+
+  def __init__(self):
+    super().__init__()
+    car, bars = self._txt_lead_car[0], [white for white, _ in self._txt_distance]
+    self._txt_lead_car = (car, Highlighted(car))
+    self._txt_distance = [(bar, Highlighted(bar)) for bar in bars]
+
+  def set_should_draw(self, should_draw: bool):
+    # the left blind spot icon takes this place
+    super().set_should_draw(should_draw and not ui_state.sm['carState'].leftBlindspot)
+
+  @staticmethod
+  def _draw_centered(texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
+    r, g, b = 255, 255, 255
+    if isinstance(texture, Highlighted):
+      texture, (r, g, b) = texture.texture, (BLUE.r, BLUE.g, BLUE.b)
+    pos = rl.Vector2(rect.x + 46 - texture.width / 2, rect.y + y - texture.height / 2)
+    rl.draw_texture_ex(texture, pos, 0.0, 1.0, rl.Color(r, g, b, round(255 * alpha)))
 
 
 class ClearConfidenceBall(ConfidenceBallMiciBP):
@@ -291,6 +321,7 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     self._confidence_ball = ClearConfidenceBall()
     self._hud_renderer = InfoStripHudRenderer(self._confidence_ball)
     self._complication = ComplicationAboveStrip()
+    self._long_indicator = ClearLongIndicator()
     self._model_renderer = SceneModelRenderer()
 
   def _update_state(self):
