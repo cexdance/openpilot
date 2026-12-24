@@ -18,6 +18,7 @@ from openpilot.selfdrive.ui.bp.mici.onroad.torque_bar_bp import TorqueBarBP
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import SET_SPEED_PERSISTENCE
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
+from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -28,6 +29,8 @@ STRIP_HEIGHT = 58
 MARGIN = 5
 WHEEL_AREA = 58
 WHEEL_SIZE = 40  # inside the strip's outline; upstream's is 50
+
+ICONS = "../../../bluepilot/assets/icons_mici/scene/"
 
 WHITE = rl.Color(255, 255, 255, 235)
 DIM = rl.Color(255, 255, 255, 150)
@@ -52,6 +55,50 @@ def above_strip(rect: rl.Rectangle) -> rl.Rectangle:
 class ComplicationAboveStrip(MiciComplication):
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(above_strip(rect))
+
+
+class ClearBlindSpotIndicators(BlindSpotIndicators):
+  """A car in the blind spot: a black icon on a solid yellow label, in place of the orange icon and the red screen edges.
+  Shown when either of BluePilot's two blind spot settings is on, so removing the red edges never removes the warning."""
+  WIDTH, HEIGHT = 74, 88
+  MARGIN_X = 12
+
+  def __init__(self):
+    super().__init__()
+    self._icon_left = gui_app.texture(ICONS + "blind_spot_left.png", 60, 72)
+    self._icon_right = gui_app.texture(ICONS + "blind_spot_left.png", 60, 72, flip_x=True)
+    self.edges_setting = False  # "Show Blindspot Overlay", kept current by the road view
+
+  @property
+  def enabled(self) -> bool:
+    return bool(ui_state.blindspot or self.edges_setting)
+
+  @property
+  def detected(self) -> bool:
+    return self.left_shown or self.right_shown
+
+  @property
+  def left_shown(self) -> bool:
+    return self.enabled and self._blind_spot_left_alpha_filter.x > 0.01
+
+  @property
+  def right_shown(self) -> bool:
+    return self.enabled and self._blind_spot_right_alpha_filter.x > 0.01
+
+  def top(self, rect: rl.Rectangle) -> float:
+    return rect.y + rect.height - STRIP_HEIGHT - 10 - self.HEIGHT
+
+  def render(self, rect: rl.Rectangle) -> None:
+    if not self.enabled:
+      return
+    y = self.top(rect)
+    for alpha_filter, icon, x in ((self._blind_spot_left_alpha_filter, self._icon_left, rect.x + self.MARGIN_X),
+                                  (self._blind_spot_right_alpha_filter, self._icon_right, rect.x + rect.width - self.MARGIN_X - self.WIDTH)):
+      if alpha_filter.x > 0.01:
+        alpha = int(255 * min(alpha_filter.x, 1.0))
+        rl.draw_rectangle_rounded(rl.Rectangle(x, y, self.WIDTH, self.HEIGHT), 0.2, 8, rl.Color(YELLOW.r, YELLOW.g, YELLOW.b, alpha))
+        pos = rl.Vector2(x + (self.WIDTH - icon.width) / 2, y + (self.HEIGHT - icon.height) / 2)
+        rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(0, 0, 0, alpha))
 
 
 class SlimTorqueBar(TorqueBarBP):
@@ -82,6 +129,7 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     super().__init__()
     self._confidence_ball = confidence_ball
     self._torque_bar = SlimTorqueBar()
+    self.blind_spot_indicators = ClearBlindSpotIndicators()
     self._logic = StripLogic()
     self._info = StripInfo()
     self._failed = False
@@ -118,8 +166,7 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     upper = above_strip(rect)
     self._torque_bar.render(upper)
     self._draw_model_source(upper)
-    # these are placed from the top of the rect
-    self.blind_spot_indicators.render(rl.Rectangle(rect.x, rect.y - STRIP_HEIGHT + 10, rect.width, rect.height))
+    self.blind_spot_indicators.render(rect)
     try:
       self._draw_strip(rect)
     except Exception:
@@ -239,6 +286,9 @@ class InfoStripHudRenderer(MiciHudRendererBP):
       clear = 14 + 0.15 * (right - left)  # the car is wider than its bar
       x = min(max(rect.x + right + clear, rect.x + 8), x)
       y = min(max(rect.y + float(lead.bar[:, 1].mean()) - 34, rect.y + 40), rect.y + rect.height - STRIP_HEIGHT - 74)
+    spots = self.blind_spot_indicators
+    if spots.right_shown and x + width + 12 > rect.x + rect.width - spots.MARGIN_X - spots.WIDTH:
+      y = min(y, spots.top(rect) - 23)  # above the blind spot label, not under it
     # a filled label either way: yellow when too close
     rl.draw_rectangle_rounded(rl.Rectangle(x - 8, y - 17, width + 16, 34), 0.35, 8, YELLOW if self._info.gap_close else BACKGROUND)
     self._text(text, x, y, 30, BLACK if self._info.gap_close else WHITE)
@@ -252,15 +302,16 @@ class Highlighted:
 class ClearLongIndicator(LongIndicator):
   """Upstream's car and following distance icons, highlighted in blue where upstream uses green."""
 
-  def __init__(self):
+  def __init__(self, blind_spots: ClearBlindSpotIndicators):
     super().__init__()
+    self._blind_spots = blind_spots
     car, bars = self._txt_lead_car[0], [white for white, _ in self._txt_distance]
     self._txt_lead_car = (car, Highlighted(car))
     self._txt_distance = [(bar, Highlighted(bar)) for bar in bars]
 
   def set_should_draw(self, should_draw: bool):
     # the left blind spot icon takes this place
-    super().set_should_draw(should_draw and not ui_state.sm['carState'].leftBlindspot)
+    super().set_should_draw(should_draw and not self._blind_spots.left_shown)
 
   @staticmethod
   def _draw_centered(texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
@@ -321,7 +372,7 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     self._confidence_ball = ClearConfidenceBall()
     self._hud_renderer = InfoStripHudRenderer(self._confidence_ball)
     self._complication = ComplicationAboveStrip()
-    self._long_indicator = ClearLongIndicator()
+    self._long_indicator = ClearLongIndicator(self._hud_renderer.blind_spot_indicators)
     self._model_renderer = SceneModelRenderer()
 
   def _update_state(self):
@@ -332,6 +383,14 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     self.side_panel_width = 0 if self._confidence_ball.hidden else SIDE_PANEL_WIDTH
     # a theme that draws its own scene keeps it
     self._model_renderer.scene_on = self._should_hide_camera_view() and theme_scene.active_scene() is None
+
+  def _draw_blindspot_screen_edges(self, rect: rl.Rectangle, blind_spot_width: int = 250) -> None:
+    """No red edges: the yellow label says it."""
+    self._blindspot_param_counter += 1
+    if self._blindspot_param_counter >= 60:
+      self._blindspot_param_counter = 0
+      self._show_blindspot_overlay = self._blindspot_params.get_bool("ShowBlindspotOverlay")
+    self._hud_renderer.blind_spot_indicators.edges_setting = self._show_blindspot_overlay
 
   def _draw_bottom_fade(self):
     scene_on = self._model_renderer.scene_on

@@ -65,7 +65,7 @@ COUNTED = {
     ("openpilot.system.ui.lib.shader_polygon", None, "draw_polygon"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "InfoStripHudRenderer", "_draw_steering_wheel"),
     ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "_draw_model_source"),
-    ("openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators", "BlindSpotIndicators", "render"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "ClearBlindSpotIndicators", "render"),
     ("openpilot.selfdrive.ui.mici.onroad.long_indicator", "LongIndicator", "_render"),
     ("openpilot.selfdrive.ui.mici.onroad.navigation", "NavigationPanel", "_render"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.complication", "MiciComplication", "_render_lead_speed"),
@@ -74,7 +74,7 @@ COUNTED = {
     ("openpilot.selfdrive.ui.bp.mici.onroad.complication", "MiciComplication", "_render_lead_time"),
     ("openpilot.selfdrive.ui.bp.onroad.rad_racer_theme", "RadRacerTheme", "render_background"),
     ("openpilot.selfdrive.ui.bp.onroad.rad_racer_theme", "RadRacerTheme", "render_foreground"),
-    ("openpilot.selfdrive.ui.bp.onroad.blindspot_renderer", "BlindspotRendererMixin", "_draw_blindspot_screen_edges"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "InfoStripRoadView", "_draw_blindspot_screen_edges"),
   ],
 }
 
@@ -131,8 +131,9 @@ def onroad_cases(family: str, theme_packs: list[str]) -> list[tuple[str, dict, d
     ("lateral mode letter", {"BpShowLateralControl": True}, {}, model + hud),
     ("disengaged, not engageable", {}, {"engaged": False}, hud),
     ("blind spot detected", {"BlindSpot": True, "ShowBlindspotOverlay": True}, {"blind_spot": True},
-     model + hud + ["BlindspotRendererMixin._draw_blindspot_screen_edges"] +
-     (["BlindSpotIndicators.render"] if family == "mici" else [])),
+     model + hud +
+     (["InfoStripRoadView._draw_blindspot_screen_edges", "ClearBlindSpotIndicators.render"] if family == "mici" else
+      ["BlindspotRendererMixin._draw_blindspot_screen_edges"])),
     ("brake status", {"ShowBrakeStatus": True}, {"brakes": True}, model + hud),
     ("model path color preset", {"CustomModelPathColor": "BP Blue"}, {}, model + hud + ["model path gradient"]),
     ("model path color hex", {"CustomModelPathColor": "#FF334B"}, {}, model + hud + ["model path gradient"]),
@@ -443,14 +444,20 @@ def main() -> None:
 
         def probe_right_edge():  # 3 px inside the road view's right edge (left of the navigation panel when shown)
           content = view._content_rect
-          probed.append(pixel(content.x + content.width - 3, content.y + content.height / 2))
+          if FAMILY == "mici":  # the yellow label's right border, left of its icon
+            probed.append(pixel(content.x + content.width - 16, content.y + content.height - 112))
+          else:
+            probed.append(pixel(content.x + content.width - 3, content.y + content.height / 2))
         if opts.get("red_right_edge"):  # the edge pulses on a 3 s cycle: start it at its brightest (0.75 s in)
           view._blindspot_pulse_start_time = time.monotonic() - 0.75
         draw(view, FRAMES, send_frame, probe_right_edge if opts.get("red_right_edge") else None)
         view.hide_event()
         for r, g, b in probed:
           calls[f"right edge rgb {r},{g},{b}"] += 1
-          if not (r > 30 and r > g + 20 and r > b + 20):
+          if FAMILY == "mici":
+            if not (r > 150 and g > 120 and b < g - 50):
+              raise AssertionError(f"no yellow blind-spot label at the road view's right edge: rgb {(r, g, b)}")
+          elif not (r > 30 and r > g + 20 and r > b + 20):
             raise AssertionError(f"no red blind-spot edge at the road view's right edge: rgb {(r, g, b)}")
         missing = [m for m in required if not m.startswith("!") and not calls[m]]
         unexpected = [m[1:] for m in required if m.startswith("!") and calls[m[1:]]]
