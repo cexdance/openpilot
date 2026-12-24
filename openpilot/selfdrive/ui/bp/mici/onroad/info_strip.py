@@ -1,16 +1,22 @@
 """comma four driving view with an info strip along the bottom: speed, posted limit, set speed, and one line that says
 why it is slowing, how long it has been stopped, or the road and hybrid state. Display only: it reads messages and
 publishes none. Mid-size and full alerts take the whole screen as they always did."""
+import numpy as np
 import pyray as rl
 
 from openpilot.cereal import log
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.ui.bp.lib import theme_scene
 from openpilot.selfdrive.ui.bp.mici.onroad.augmented_road_view_bp import MiciAugmentedRoadViewBP
 from openpilot.selfdrive.ui.bp.mici.onroad.complication import MiciComplication
+from openpilot.selfdrive.ui.bp.mici.onroad.confidence_ball_bp import ConfidenceBallMiciBP
+from openpilot.selfdrive.ui.bp.mici.onroad.drive_scene import SceneModelRenderer
 from openpilot.selfdrive.ui.bp.mici.onroad.hud_renderer_bp import MiciHudRendererBP
 from openpilot.selfdrive.ui.bp.mici.onroad.info_strip_logic import StripInfo, StripLogic
+from openpilot.selfdrive.ui.bp.mici.onroad.torque_bar_bp import TorqueBarBP
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import SET_SPEED_PERSISTENCE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 AlertSize = log.SelfdriveState.AlertSize
@@ -21,16 +27,18 @@ WHEEL_AREA = 62
 
 WHITE = rl.Color(255, 255, 255, 235)
 DIM = rl.Color(255, 255, 255, 150)
-AMBER = rl.Color(255, 176, 32, 255)
-RED = rl.Color(255, 76, 66, 255)
-GREEN = rl.Color(72, 224, 112, 255)
+# Palette: no meaning rides on red against green. States differ in brightness, thickness, shape or words.
+BLACK = rl.Color(0, 0, 0, 255)
+YELLOW = rl.Color(255, 214, 60, 255)
+BLUE = rl.Color(70, 160, 255, 255)
 BACKGROUND = rl.Color(8, 10, 14, 225)
+# (color, thickness): openpilot has steering and speed, one of them, or neither
 OUTLINES = {
-  UIStatus.ENGAGED: rl.Color(40, 205, 95, 255),
-  UIStatus.LAT_ONLY: rl.Color(0, 190, 200, 255),
-  UIStatus.LONG_ONLY: rl.Color(150, 110, 240, 255),
+  UIStatus.ENGAGED: (BLUE, 3),
+  UIStatus.LAT_ONLY: (WHITE, 2),
+  UIStatus.LONG_ONLY: (WHITE, 2),
 }
-OUTLINE_IDLE = rl.Color(120, 126, 136, 255)
+OUTLINE_IDLE = (rl.Color(120, 126, 136, 255), 1)
 
 
 def above_strip(rect: rl.Rectangle) -> rl.Rectangle:
@@ -42,9 +50,33 @@ class ComplicationAboveStrip(MiciComplication):
     super()._render(above_strip(rect))
 
 
+class SlimTorqueBar(TorqueBarBP):
+  """BluePilot's steering bar at a tenth of the thickness (14 to 56 px becomes 2 to 6). Same meaning: how much of the
+  steering limit is in use and to which side, turning yellow near the limit."""
+  WIDTH = 280
+
+  def _render(self, rect: rl.Rectangle) -> None:
+    active = self._torque_line_alpha_filter.update(ui_state.status not in (UIStatus.DISENGAGED, UIStatus.LONG_ONLY))
+    if active < 1e-2:
+      return
+    value = self._torque_filter.x
+    height = round(float(np.interp(abs(value), [0.5, 1.0], [2, 6])))
+    center_x, y = rect.x + rect.width / 2, rect.y + rect.height - 3 - height
+    rl.draw_rectangle_rec(rl.Rectangle(center_x - self.WIDTH / 2, y, self.WIDTH, height), rl.Color(255, 255, 255, int(70 * active)))
+    length = self.WIDTH / 2 * abs(value)
+    if ui_state.status in (UIStatus.ENGAGED, UIStatus.LAT_ONLY):
+      heat = float(np.interp(abs(value), [0.75, 1.0], [0.0, 1.0]))
+      color = rl.Color(255, int(255 - 41 * heat), int(255 - 195 * heat), int(240 * active))
+    else:
+      color = rl.Color(255, 255, 255, int(90 * active))
+    rl.draw_rectangle_rec(rl.Rectangle(center_x - (length if value < 0 else 0), y, length, height), color)
+    rl.draw_rectangle_rec(rl.Rectangle(center_x - 1, y - 2, 2, height + 4), rl.Color(255, 255, 255, int(220 * active)))
+
+
 class InfoStripHudRenderer(MiciHudRendererBP):
   def __init__(self):
     super().__init__()
+    self._torque_bar = SlimTorqueBar()
     self._logic = StripLogic()
     self._info = StripInfo()
     self._failed = False
@@ -113,46 +145,75 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     strip = rl.Rectangle(rect.x + MARGIN, rect.y + rect.height - STRIP_HEIGHT, rect.width - 2 * MARGIN, STRIP_HEIGHT - MARGIN)
     mid = strip.y + strip.height / 2
     rl.draw_rectangle_rounded(strip, 1.0, 16, BACKGROUND)
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(strip.x + 2, strip.y + 2, strip.width - 4, strip.height - 4), 1.0, 16, 2,
-                                       OUTLINES.get(ui_state.status, OUTLINE_IDLE))
+    outline, thickness = OUTLINES.get(ui_state.status, OUTLINE_IDLE)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(strip.x + 3, strip.y + 3, strip.width - 6, strip.height - 6), 1.0, 16, thickness, outline)
 
     self._centered(str(info.speed), strip.x + 48, mid, 48, WHITE, 68)
     x = strip.x + 90
     if info.limit is not None:
       sign = rl.Rectangle(x, strip.y + 5, 38, strip.height - 10)
       rl.draw_rectangle_rounded(sign, 0.2, 8, rl.Color(245, 245, 245, 255))
-      self._centered("LIMIT", sign.x + sign.width / 2, sign.y + 10, 12, rl.BLACK, 34)
-      self._centered(str(info.limit), sign.x + sign.width / 2, sign.y + 28, 27, rl.BLACK, 34)
+      self._centered("LIMIT", sign.x + sign.width / 2, sign.y + 10, 12, BLACK, 34)
+      self._centered(str(info.limit), sign.x + sign.width / 2, sign.y + 28, 27, BLACK, 34)
       x += 48
     if info.set_speed is not None:
+      # a change shows as black on white for a moment
       changed = 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and self._engaged
       self._centered("SET", x + 20, strip.y + 13, 14, DIM, 40)
-      self._centered(str(info.set_speed), x + 20, strip.y + 33, 30, GREEN if changed else WHITE if self._engaged else DIM, 46)
+      if changed:
+        rl.draw_rectangle_rounded(rl.Rectangle(x - 3, strip.y + 20, 46, 28), 0.3, 8, rl.Color(245, 245, 245, 255))
+      self._centered(str(info.set_speed), x + 20, strip.y + 34, 28, BLACK if changed else WHITE if self._engaged else DIM, 42)
       x += 50
 
     right = strip.x + strip.width - WHEEL_AREA
     center, width = (x + right) / 2, right - x - 12
-    hybrid_color = GREEN if info.electric else DIM
+    hybrid_color = WHITE if info.electric else DIM
     if info.note:
-      self._centered(info.note, center, mid, 30, AMBER if not info.note.startswith("Stopped") else WHITE, width)
+      self._centered(info.note, center, mid, 30, WHITE if info.note.startswith("Stopped") else YELLOW, width)
     elif info.road and info.hybrid:
       self._centered(info.road, center, strip.y + 18, 24, WHITE, width)
       self._centered(info.hybrid, center, strip.y + 38, 18, hybrid_color, width)
     elif info.road or info.hybrid:
       self._centered(info.road or info.hybrid, center, mid, 28, WHITE if info.road else hybrid_color, width)
 
-  def draw_gap(self, rect: rl.Rectangle, lead) -> None:
+  def draw_gap(self, rect: rl.Rectangle, lead, scene_pos: tuple[float, float] | None = None) -> None:
     """The gap in seconds beside the bar behind the lead, or at the right edge when that bar isn't drawn."""
     if self._info.gap is None or not self.strip_visible():
       return
     text = f"{self._info.gap:.1f} s"
     width = measure_text_cached(self._font_bold, text, 34).x
     x, y = rect.x + rect.width - width - 16, rect.y + 120
-    if lead.fade_filter.x > 0.2:
+    if scene_pos is not None:
+      x, y = scene_pos
+    elif lead.fade_filter.x > 0.2:
       x = min(max(rect.x + float(lead.bar[:, 0].max()) + 14, rect.x + 8), x)
       y = min(max(rect.y + float(lead.bar[:, 1].mean()) - 34, rect.y + 40), rect.y + rect.height - STRIP_HEIGHT - 74)
-    self._text(text, x + 2, y + 2, 34, rl.Color(0, 0, 0, 190))
-    self._text(text, x, y, 34, RED if self._info.gap_close else AMBER)
+    if self._info.gap_close:  # too close: a filled label, not a color change
+      rl.draw_rectangle_rounded(rl.Rectangle(x - 8, y - 19, width + 16, 38), 0.35, 8, YELLOW)
+      self._text(text, x, y, 34, BLACK)
+    else:
+      self._text(text, x + 2, y + 2, 34, rl.Color(0, 0, 0, 190))
+      self._text(text, x, y, 34, WHITE)
+
+
+class ClearConfidenceBall(ConfidenceBallMiciBP):
+  """BluePilot's confidence dot in colors that don't depend on red and green: blue, yellow, then white with an "!"."""
+
+  def _draw_circle(self, cx: float, cy: float, radius: float, top: rl.Color, bottom: rl.Color) -> None:
+    active = ui_state.status in (UIStatus.ENGAGED, UIStatus.LAT_ONLY, UIStatus.LONG_ONLY)
+    confidence = self._confidence_filter.x
+    if not active:
+      super()._draw_circle(cx, cy, radius, top, bottom)
+    elif confidence > 0.5:
+      super()._draw_circle(cx, cy, radius, rl.Color(120, 195, 255, 255), rl.Color(30, 115, 235, 255))
+    elif confidence > 0.2:
+      super()._draw_circle(cx, cy, radius, YELLOW, rl.Color(255, 190, 0, 255))
+    else:
+      super()._draw_circle(cx, cy, radius, WHITE, WHITE)
+      center_y = min(cy, self.rect.y + self.rect.height - radius)  # low confidence sits at the bottom edge
+      font = gui_app.font(FontWeight.BOLD)
+      size = measure_text_cached(font, "!", 42)
+      rl.draw_text_ex(font, "!", rl.Vector2(round(cx - size.x / 2), round(center_y - size.y / 2)), 42, 0, BLACK)
 
 
 class InfoStripRoadView(MiciAugmentedRoadViewBP):
@@ -160,8 +221,17 @@ class InfoStripRoadView(MiciAugmentedRoadViewBP):
     super().__init__(*args, **kwargs)
     self._hud_renderer = InfoStripHudRenderer()
     self._complication = ComplicationAboveStrip()
+    self._confidence_ball = ClearConfidenceBall()
+    self._model_renderer = SceneModelRenderer()
+
+  def _update_state(self):
+    super()._update_state()
+    # a theme that draws its own scene keeps it
+    self._model_renderer.scene_on = self._should_hide_camera_view() and theme_scene.active_scene() is None
 
   def _draw_bottom_fade(self):
-    super()._draw_bottom_fade()
+    scene_on = self._model_renderer.scene_on
+    if not scene_on:
+      super()._draw_bottom_fade()
     # drawn here so alerts and the driver icon stay on top
-    self._hud_renderer.draw_gap(self._content_rect, self._model_renderer._lead_vehicles[0])
+    self._hud_renderer.draw_gap(self._content_rect, self._model_renderer._lead_vehicles[0], self._model_renderer.gap_pos if scene_on else None)

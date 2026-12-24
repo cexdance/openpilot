@@ -59,6 +59,8 @@ COUNTED = {
     ("openpilot.selfdrive.ui.bp.mici.onroad.model_renderer_bp", "ModelRendererBP", "_draw_lane_lines"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.model_renderer_bp", "ModelRendererBP", "_draw_path"),
     ("openpilot.selfdrive.ui.mici.onroad.model_renderer", "ModelRenderer", "_draw_lead_indicator"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.drive_scene", "SceneModelRenderer", "_draw_road"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.drive_scene", "SceneModelRenderer", "_draw_truck"),
     ("openpilot.selfdrive.ui.sunnypilot.onroad.blendful", "BlendfulRenderer", "draw"),
     ("openpilot.system.ui.lib.shader_polygon", None, "draw_polygon"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.hud_renderer_bp", "MiciHudRendererBP", "_draw_steering_wheel"),
@@ -135,7 +137,9 @@ def onroad_cases(family: str, theme_packs: list[str]) -> list[tuple[str, dict, d
     ("model path color preset", {"CustomModelPathColor": "BP Blue"}, {}, model + hud + ["model path gradient"]),
     ("model path color hex", {"CustomModelPathColor": "#FF334B"}, {}, model + hud + ["model path gradient"]),
     ("rainbow lines and path", {"BPRainbowLines": True, "RainbowMode": True}, {}, model + hud),
-    ("minimal view, no border", {"BPHideCameraView": True, "BPHideOnroadBorder": True}, {}, model + hud),
+    # comma four: the drawn scene takes the place of the model overlays
+    ("minimal view, no border", {"BPHideCameraView": True, "BPHideOnroadBorder": True}, {},
+     (model if family == "tici" else ["SceneModelRenderer._draw_road", "SceneModelRenderer._draw_truck"]) + hud),
   ]
   cases += [(f"theme pack {name}", {"BPThemePack": name}, {}, model + hud) for name in theme_packs]
   return cases
