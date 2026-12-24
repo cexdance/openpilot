@@ -71,6 +71,7 @@ class MiciAugmentedRoadViewBP(MiciCameraViewBP, AugmentedRoadView, BlindspotRend
   """BluePilot MICI AugmentedRoadView with blindspot indicators, BP HUD, and complication."""
 
   BLIND_SPOT_WIDTH = 125  # Narrower for MICI's smaller screen
+  side_panel_width = SIDE_PANEL_WIDTH  # holds the confidence ball
 
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
@@ -152,7 +153,7 @@ class MiciAugmentedRoadViewBP(MiciCameraViewBP, AugmentedRoadView, BlindspotRend
     self._content_rect = rl.Rectangle(
       self.rect.x,
       self.rect.y,
-      self.rect.width - (PANEL_WIDTH if show_navigation else SIDE_PANEL_WIDTH),
+      self.rect.width - (PANEL_WIDTH if show_navigation else self.side_panel_width),
       self.rect.height,
     )
 
@@ -231,9 +232,9 @@ class MiciAugmentedRoadViewBP(MiciCameraViewBP, AugmentedRoadView, BlindspotRend
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
     else:
       ball_rect = rl.Rectangle(
-        self._rect.x + self._rect.width - SIDE_PANEL_WIDTH,
+        self._rect.x + self._rect.width - self.side_panel_width,
         self._content_rect.y,
-        SIDE_PANEL_WIDTH,
+        self.side_panel_width,
         self._content_rect.height,
       )
       self._confidence_ball.render(ball_rect)

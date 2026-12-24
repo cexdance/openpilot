@@ -63,7 +63,7 @@ COUNTED = {
     ("openpilot.selfdrive.ui.bp.mici.onroad.drive_scene", "SceneModelRenderer", "_draw_truck"),
     ("openpilot.selfdrive.ui.sunnypilot.onroad.blendful", "BlendfulRenderer", "draw"),
     ("openpilot.system.ui.lib.shader_polygon", None, "draw_polygon"),
-    ("openpilot.selfdrive.ui.bp.mici.onroad.hud_renderer_bp", "MiciHudRendererBP", "_draw_steering_wheel"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "InfoStripHudRenderer", "_draw_steering_wheel"),
     ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "_draw_model_source"),
     ("openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators", "BlindSpotIndicators", "render"),
     ("openpilot.selfdrive.ui.mici.onroad.long_indicator", "LongIndicator", "_render"),
@@ -102,7 +102,7 @@ def onroad_cases(family: str, theme_packs: list[str]) -> list[tuple[str, dict, d
        {"hybrid": True}, model + hud),
     ]
   else:
-    hud = ["MiciHudRendererBP._draw_steering_wheel", "HudRenderer._draw_model_source", "LongIndicator._render"]
+    hud = ["InfoStripHudRenderer._draw_steering_wheel", "HudRenderer._draw_model_source", "LongIndicator._render"]
     cases = [
       ("defaults", {}, {}, model + hud),
       ("openpilot long", {}, {"op_long": True}, model + hud + ["ModelRenderer._draw_lead_indicator"]),
@@ -113,7 +113,7 @@ def onroad_cases(family: str, theme_packs: list[str]) -> list[tuple[str, dict, d
       ("navigation panel, right blind spot",
        {"NavigationEnabled": True, "NavDestination": {"latitude": 40.0, "longitude": -83.0}, "ShowBlindspotOverlay": True},
        {"right_blind_spot": True, "red_right_edge": True}, model + hud + ["NavigationPanel._render"]),
-      ("not started", {}, {"started": False}, ["!ModelRendererBP._draw_lane_lines", "!MiciHudRendererBP._draw_steering_wheel"]),
+      ("not started", {}, {"started": False}, ["!ModelRendererBP._draw_lane_lines", "!InfoStripHudRenderer._draw_steering_wheel"]),
       ("model source icon", {}, {"chestnut": True}, model + hud + ["model source icon drawn"]),
       ("no fade, no border", {"mici_hide_onroad_fade": True, "BPHideOnroadBorder": True}, {}, model + hud),
     ]

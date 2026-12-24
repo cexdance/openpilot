@@ -7,6 +7,7 @@ import pyray as rl
 from openpilot.cereal import log
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.bp.lib import theme_scene
+from openpilot.selfdrive.ui.bp.lib.steering_wheel_style import SteeringWheelIconStyle
 from openpilot.selfdrive.ui.bp.mici.onroad.augmented_road_view_bp import MiciAugmentedRoadViewBP
 from openpilot.selfdrive.ui.bp.mici.onroad.complication import MiciComplication
 from openpilot.selfdrive.ui.bp.mici.onroad.confidence_ball_bp import ConfidenceBallMiciBP
@@ -14,6 +15,7 @@ from openpilot.selfdrive.ui.bp.mici.onroad.drive_scene import SceneModelRenderer
 from openpilot.selfdrive.ui.bp.mici.onroad.hud_renderer_bp import MiciHudRendererBP
 from openpilot.selfdrive.ui.bp.mici.onroad.info_strip_logic import StripInfo, StripLogic
 from openpilot.selfdrive.ui.bp.mici.onroad.torque_bar_bp import TorqueBarBP
+from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import SET_SPEED_PERSISTENCE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -74,8 +76,9 @@ class SlimTorqueBar(TorqueBarBP):
 
 
 class InfoStripHudRenderer(MiciHudRendererBP):
-  def __init__(self):
+  def __init__(self, confidence_ball):
     super().__init__()
+    self._confidence_ball = confidence_ball
     self._torque_bar = SlimTorqueBar()
     self._logic = StripLogic()
     self._info = StripInfo()
@@ -95,6 +98,10 @@ class InfoStripHudRenderer(MiciHudRendererBP):
       # a message changed in an update: go back to BluePilot's own screen until the next start
       self._failed = True
       cloudlog.exception("info strip failed, using the standard HUD")
+
+  @property
+  def failed(self) -> bool:
+    return self._failed
 
   def strip_visible(self) -> bool:
     return not self._failed and ui_state.sm['selfdriveState'].alertSize not in (AlertSize.mid, AlertSize.full)
@@ -119,6 +126,42 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     # upstream puts the wheel 21 px in and 14 px up: move its rect so it lands at the strip's right end
     wheel_x = rect.x + rect.width - WHEEL_AREA - 21
     self._draw_steering_wheel(rl.Rectangle(wheel_x, rect.y, rect.width, rect.height + 10))
+
+  def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
+    """The wheel also carries openpilot's confidence: blue is high, yellow is medium, and a solid yellow disc with
+    a "!" in place of the wheel is low. White means the driver is overriding. It stays up beside blind spot warnings."""
+    if self._failed or self._show_wheel_critical:
+      super()._draw_steering_wheel(rect)
+      return
+
+    wheel = self._txt_wheel_comma_3x if self._wheel_icon_style == SteeringWheelIconStyle.COMMA_3X else self._txt_wheel
+    if self._theme_pack is not None:
+      wheel = self._theme_pack.wheel_texture(self._txt_wheel.width) or wheel
+    shown = ui_state.status != UIStatus.DISENGAGED
+    alpha = int(self._wheel_alpha_filter.update(255 if shown else 0))
+    x = int(rect.x + 21 + wheel.width / 2)
+    y = int(rect.y + rect.height - 14 - wheel.height / 2 + self._wheel_y_filter.update(0 if shown else wheel.height / 2))
+
+    margin = 25
+    self._turn_intent.render(rl.Rectangle(x - wheel.width / 2 - margin, y - wheel.height / 2 - margin,
+                                          wheel.width + margin * 2, wheel.height + margin * 2))
+
+    level = self._confidence_ball.level() if self.strip_visible() else None  # plain white beside a large alert
+    color = {"high": BLUE, "medium": YELLOW}.get(level, WHITE)
+    if level == "low":
+      rl.draw_circle(x, y, wheel.width / 2, rl.Color(YELLOW.r, YELLOW.g, YELLOW.b, alpha))
+      self._text("!", x - measure_text_cached(self._font_bold, "!", 46).x / 2, y, 46, rl.Color(0, 0, 0, alpha))
+    else:
+      rotation = -ui_state.sm['carState'].steeringAngleDeg if self._animate_steering_wheel else 0.0
+      rl.draw_texture_pro(wheel, rl.Rectangle(0, 0, wheel.width, wheel.height), rl.Rectangle(x, y, wheel.width, wheel.height),
+                          (wheel.width / 2, wheel.height / 2), rotation, rl.Color(color.r, color.g, color.b, alpha))
+    if shown and level != "low":
+      self._draw_lateral_control_overlay(x, y, wheel.width)
+
+    radius = self._power_flow.RADIUS
+    self._power_flow.set_wheel_rect(rl.Rectangle(int(rect.x + 21) - radius, int(rect.y + rect.height - wheel.height - 14) - radius,
+                                                 wheel.width + radius * 2, wheel.height + radius * 2))
+    self._power_flow.render(rect)
 
   def _text(self, text: str, x: float, center_y: float, size: int, color: rl.Color, font=None) -> float:
     font = font or self._font_bold
@@ -170,6 +213,8 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     hybrid_color = WHITE if info.electric else DIM
     if info.note:
       self._centered(info.note, center, mid, 30, WHITE if info.note.startswith("Stopped") else YELLOW, width)
+    elif self._brakes_on:  # BluePilot turns the wheel red for this; the wheel's color is taken, so say it
+      self._centered("Braking", center, mid, 30, WHITE, width)
     elif info.road and info.hybrid:
       self._centered(info.road, center, strip.y + 18, 24, WHITE, width)
       self._centered(info.hybrid, center, strip.y + 38, 18, hybrid_color, width)
@@ -197,16 +242,40 @@ class InfoStripHudRenderer(MiciHudRendererBP):
 
 
 class ClearConfidenceBall(ConfidenceBallMiciBP):
-  """BluePilot's confidence dot in colors that don't depend on red and green: blue, yellow, then white with an "!"."""
+  """BluePilot's confidence value, shown by the wheel. The dot itself only comes back if the strip has failed, in colors
+  that don't depend on red and green: blue, yellow, then white with an "!"."""
+  hidden = True
+  _was_in_control = False
+
+  def level(self) -> str | None:
+    """high, medium or low with BluePilot's limits, or None while openpilot isn't in control."""
+    if ui_state.status not in (UIStatus.ENGAGED, UIStatus.LAT_ONLY, UIStatus.LONG_ONLY):
+      return None
+    confidence = self._confidence_filter.x
+    return "high" if confidence > 0.5 else "medium" if confidence > 0.2 else "low"
+
+  def track(self) -> None:
+    # the view calls this every frame: the navigation panel stops the dot from being rendered
+    in_control = self.level() is not None
+    if in_control and not self._was_in_control:
+      self._confidence_filter.initialized = False  # start at the real value: no false "low" while the filter climbs
+    self._was_in_control = in_control
+    super()._update_state()
+
+  def _update_state(self) -> None:
+    pass
+
+  def _render(self, rect) -> None:
+    if not self.hidden:
+      super()._render(rect)
 
   def _draw_circle(self, cx: float, cy: float, radius: float, top: rl.Color, bottom: rl.Color) -> None:
-    active = ui_state.status in (UIStatus.ENGAGED, UIStatus.LAT_ONLY, UIStatus.LONG_ONLY)
-    confidence = self._confidence_filter.x
-    if not active:
+    level = self.level()
+    if level is None:
       super()._draw_circle(cx, cy, radius, top, bottom)
-    elif confidence > 0.5:
+    elif level == "high":
       super()._draw_circle(cx, cy, radius, rl.Color(120, 195, 255, 255), rl.Color(30, 115, 235, 255))
-    elif confidence > 0.2:
+    elif level == "medium":
       super()._draw_circle(cx, cy, radius, YELLOW, rl.Color(255, 190, 0, 255))
     else:
       super()._draw_circle(cx, cy, radius, WHITE, WHITE)
@@ -219,19 +288,28 @@ class ClearConfidenceBall(ConfidenceBallMiciBP):
 class InfoStripRoadView(MiciAugmentedRoadViewBP):
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
-    self._hud_renderer = InfoStripHudRenderer()
-    self._complication = ComplicationAboveStrip()
     self._confidence_ball = ClearConfidenceBall()
+    self._hud_renderer = InfoStripHudRenderer(self._confidence_ball)
+    self._complication = ComplicationAboveStrip()
     self._model_renderer = SceneModelRenderer()
 
   def _update_state(self):
     super()._update_state()
+    self._confidence_ball.track()
+    # the wheel shows confidence, so the road takes the dot's space
+    self._confidence_ball.hidden = not self._hud_renderer.failed
+    self.side_panel_width = 0 if self._confidence_ball.hidden else SIDE_PANEL_WIDTH
     # a theme that draws its own scene keeps it
     self._model_renderer.scene_on = self._should_hide_camera_view() and theme_scene.active_scene() is None
 
   def _draw_bottom_fade(self):
     scene_on = self._model_renderer.scene_on
     if not scene_on:
-      super()._draw_bottom_fade()
+      fade_alpha = self._fade_alpha_filter.update(ui_state.status != UIStatus.DISENGAGED)
+      if fade_alpha > 1e-2 and not self._hide_onroad_fade:  # stretched: the image is as wide as the road view with the dot
+        fade = self._fade_texture
+        rl.draw_texture_pro(fade, rl.Rectangle(0, 0, fade.width, fade.height),
+                            rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, fade.height),
+                            rl.Vector2(0, 0), 0.0, rl.Color(255, 255, 255, int(255 * fade_alpha)))
     # drawn here so alerts and the driver icon stay on top
     self._hud_renderer.draw_gap(self._content_rect, self._model_renderer._lead_vehicles[0], self._model_renderer.gap_pos if scene_on else None)
