@@ -66,7 +66,7 @@ COUNTED = {
     ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "InfoStripHudRenderer", "_draw_steering_wheel"),
     ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "_draw_model_source"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "ClearBlindSpotIndicators", "render"),
-    ("openpilot.selfdrive.ui.mici.onroad.long_indicator", "LongIndicator", "_render"),
+    ("openpilot.selfdrive.ui.bp.mici.onroad.info_strip", "ClearLongIndicator", "_render"),
     ("openpilot.selfdrive.ui.mici.onroad.navigation", "NavigationPanel", "_render"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.complication", "MiciComplication", "_render_lead_speed"),
     ("openpilot.selfdrive.ui.bp.mici.onroad.complication", "MiciComplication", "_render_current_speed"),
@@ -102,7 +102,7 @@ def onroad_cases(family: str, theme_packs: list[str]) -> list[tuple[str, dict, d
        {"hybrid": True}, model + hud),
     ]
   else:
-    hud = ["InfoStripHudRenderer._draw_steering_wheel", "HudRenderer._draw_model_source", "LongIndicator._render"]
+    hud = ["InfoStripHudRenderer._draw_steering_wheel", "HudRenderer._draw_model_source", "ClearLongIndicator._render"]
     cases = [
       ("defaults", {}, {}, model + hud),
       ("openpilot long", {}, {"op_long": True}, model + hud + ["ModelRenderer._draw_lead_indicator"]),

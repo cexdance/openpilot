@@ -30,6 +30,8 @@ MARGIN = 5
 WHEEL_AREA = 58
 WHEEL_SIZE = 40  # inside the strip's outline; upstream's is 50
 
+ICONS = "../../../bluepilot/assets/icons_mici/scene/"
+
 WHITE = rl.Color(255, 255, 255, 235)
 DIM = rl.Color(255, 255, 255, 150)
 # Palette: no meaning rides on red against green. States differ in brightness, thickness, shape or words.
@@ -302,13 +304,34 @@ class Highlighted:
 
 
 class ClearLongIndicator(LongIndicator):
-  """Upstream's car and following distance icons, highlighted in blue where upstream uses green."""
+  """Upstream's car and following distance icons, highlighted in blue where upstream uses green. Upstream hides both unless
+  openpilot controls the speed. The car also shows here with Ford's cruise control or steering only: bright when openpilot
+  sees one ahead. The bars don't, because they are openpilot's own setting and Ford's isn't reported."""
 
   def __init__(self):
     super().__init__()
     car, bars = self._txt_lead_car[0], [white for white, _ in self._txt_distance]
     self._txt_lead_car = (car, Highlighted(car))
     self._txt_distance = [(bar, Highlighted(bar)) for bar in bars]
+
+  @staticmethod
+  def _texture(name: str, width: int, height: int) -> rl.Texture:
+    # our own drawings, in the repo itself: upstream's come from a separate download
+    return gui_app.texture(ICONS + name.removesuffix("_green") + ".png", width, height, keep_aspect_ratio=False)
+
+  def _render(self, rect: rl.Rectangle) -> None:
+    sm = ui_state.sm
+    state = sm['selfdriveState']
+    if (ui_state.has_longitudinal_control and state.enabled) or ui_state.status == UIStatus.DISENGAGED or \
+       sm.recv_frame['selfdriveState'] < ui_state.started_frame:
+      super()._render(rect)
+      return
+    self._personality = None
+    alpha = self._alpha_filter.update(self._should_draw and state.alertSize == AlertSize.none)
+    white, highlighted = self._lead_car_filters
+    highlighted.x = 0.0
+    lead = sm.alive['radarState'] and sm['radarState'].leadOne.present
+    self._draw_centered(self._txt_lead_car[0], rect, 100, white.update(0.9 if lead else 0.35) * alpha)
 
   @staticmethod
   def _draw_centered(texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
