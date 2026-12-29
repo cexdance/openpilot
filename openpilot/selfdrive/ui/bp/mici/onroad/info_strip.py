@@ -44,6 +44,7 @@ OUTLINES = {
   UIStatus.LAT_ONLY: (WHITE, 2),
   UIStatus.LONG_ONLY: (WHITE, 2),
 }
+MODES = {UIStatus.LAT_ONLY: "steer", UIStatus.LONG_ONLY: "speed", UIStatus.OVERRIDE: "override", UIStatus.DISENGAGED: "off"}
 OUTLINE_IDLE = (rl.Color(120, 126, 136, 255), 1)
 
 
@@ -144,7 +145,7 @@ class InfoStripHudRenderer(MiciHudRendererBP):
         self._logic.reset()
         self._info = StripInfo()
       else:
-        self._info = self._logic.update(ui_state.sm, rl.get_time(), ui_state.is_metric)
+        self._info = self._logic.update(ui_state.sm, rl.get_time(), ui_state.is_metric, MODES.get(ui_state.status, "on"))
     except Exception:
       # a message changed in an update: go back to BluePilot's own screen until the next start
       self._failed = True
@@ -264,14 +265,17 @@ class InfoStripHudRenderer(MiciHudRendererBP):
     center, width = (x + right) / 2, right - x - 12
     hybrid_color = WHITE if info.electric else DIM
     if info.note:
-      self._centered(info.note, center, mid, 30, WHITE if info.note.startswith("Stopped") else YELLOW, width)
+      self._centered(info.note, center, mid, 30, YELLOW if info.caution else WHITE, width)
     elif self._brakes_on:  # BluePilot turns the wheel red for this; the wheel's color is taken, so say it
       self._centered("Braking", center, mid, 30, WHITE, width)
-    elif info.road and info.hybrid:
-      self._centered(info.road, center, strip.y + 18, 24, WHITE, width)
-      self._centered(info.hybrid, center, strip.y + 38, 18, hybrid_color, width)
-    elif info.road or info.hybrid:
-      self._centered(info.road or info.hybrid, center, mid, 28, WHITE if info.road else hybrid_color, width)
+    else:  # the road's name when maps are downloaded, then what openpilot and the hybrid system are doing
+      top = info.road or info.status
+      bottom = ", ".join(t for t in (info.status if info.road else "", info.hybrid) if t)
+      if bottom:
+        self._centered(top, center, strip.y + 18, 24, WHITE, width)
+        self._centered(bottom[0] + bottom[1:].lower() if info.road else bottom, center, strip.y + 38, 18, hybrid_color, width)
+      else:
+        self._centered(top, center, mid, 28, WHITE, width)
 
   def draw_gap(self, rect: rl.Rectangle, lead, scene_pos: tuple[float, float] | None = None) -> None:
     """The gap in seconds beside the bar behind the lead, or at the right edge when that bar isn't drawn."""

@@ -4,7 +4,8 @@ from openpilot.cereal import messaging
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.bp.mici.onroad.info_strip_logic import NOTE_HOLD, StripLogic
 
-SERVICES = ("carState", "carControl", "longitudinalPlan", "longitudinalPlanSP", "modelV2", "radarState", "carStateSP", "carStateBP", "liveMapDataSP")
+SERVICES = ("carState", "carControl", "longitudinalPlan", "longitudinalPlanSP", "modelV2", "radarState", "carStateSP", "carStateBP",
+            "liveMapDataSP", "selfdriveState")
 
 
 class FakeSubMaster(dict):
@@ -53,6 +54,38 @@ class TestStripLogic(unittest.TestCase):
     self.sm["carControl"].longActive = False
     self.assertEqual(self.info(NOTE_HOLD / 2).note, "Car ahead")
     self.assertEqual(self.info(NOTE_HOLD + 0.1).note, "")
+
+  def test_reason_with_fords_cruise_control(self):
+    self.sm["carControl"].longActive = False
+    cs, lead = self.sm["carState"], self.sm["radarState"].leadOne
+    cs.cruiseState.enabled, cs.aEgo = True, -1.0
+    self.assertEqual(self.info().note, "Slowing")
+    lead.present, lead.dRel = True, 40.0
+    self.assertEqual(self.info().note, "Car ahead")
+    self.logic.reset()
+    cs.brakePressed = True  # the driver knows why
+    self.assertEqual(self.info().note, "")
+
+  def test_messages(self):
+    state = self.sm["selfdriveState"]
+    state.alertSize, state.alertText1, state.alertType = "small", "Steer Left to Start Lane Change Once Safe", "preLaneChangeLeft/warning"
+    self.braking("lead0")
+    self.assertEqual((self.info().note, self.info().caution), ("Steer left", False))
+    state.alertText1, state.alertType, state.alertStatus = "Something New", "somethingNew/warning", "userPrompt"
+    self.assertEqual((self.info().note, self.info().caution), ("Something New", True))
+    state.alertSize = "mid"  # covers the strip
+    self.assertEqual(self.info().note, "Car ahead")
+
+  def test_there_is_always_a_status(self):
+    self.sm.alive = {s: s == "carState" for s in SERVICES}  # nothing else arrives
+    for mode, text in (("on", "Cruising"), ("steer", "Steering only"), ("speed", "Speed only"), ("override", "You're driving"), ("off", "openpilot off")):
+      self.assertEqual(self.logic.update(self.sm, 0.0, False, mode).status, text)
+    self.sm.alive["radarState"] = True
+    lead = self.sm["radarState"].leadOne
+    lead.present, lead.dRel = True, 60.0
+    self.assertEqual(self.info().status, "Following car")
+    lead.dRel = 120.0
+    self.assertEqual(self.info().status, "Cruising")
 
   def test_stop_timer(self):
     cs = self.sm["carState"]
